@@ -32,6 +32,21 @@ import numpy as np
 from madmom.features.downbeats import RNNDownBeatProcessor, DBNDownBeatTrackingProcessor
 
 
+def tempo_from(ibi):
+    """BPM from the mean of the steady inter-beat intervals.
+
+    madmom's beats sit on its 100 fps frames, so every interval is a whole number of 10 ms and so
+    is their median: 60 / median snaps to 6000 / n BPM (136.36 for a 138 BPM track, 130.43 for
+    130). The mean of many intervals averages that quantization away. Intervals more than 10 %
+    from the median (a dropped or extra beat) are left out so they cannot pull it.
+    """
+    if not len(ibi):
+        return 0.0
+    med = float(np.median(ibi))
+    steady = ibi[np.abs(ibi - med) <= 0.1 * med]
+    return float(60.0 / (steady.mean() if len(steady) else med))
+
+
 def grid_for(path: str, meters):
     """Return (beats, downbeats, bpm, meter). beats/downbeats in seconds."""
     act = RNNDownBeatProcessor()(path)
@@ -41,9 +56,8 @@ def grid_for(path: str, meters):
         return [], [], 0.0, meters[0]
     beats = bt[:, 0].astype(float)
     downbeats = bt[bt[:, 1] == 1, 0].astype(float)
-    # tempo from the median inter-beat interval (robust to the odd dropped beat)
     ibi = np.diff(beats)
-    bpm = float(60.0 / np.median(ibi)) if len(ibi) else 0.0
+    bpm = tempo_from(ibi)
     # infer meter: median beats between consecutive downbeats
     meter = meters[0]
     if len(downbeats) >= 2:
