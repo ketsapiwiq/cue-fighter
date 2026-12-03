@@ -141,18 +141,24 @@ def main() -> int:
                     added += 1
                     cues_written += len(cues)
                     continue
-                samplerate, channels = conn.execute(
-                    "SELECT samplerate, channels FROM library WHERE id = ?", (track_id,)
+                samplerate, channels, duration = conn.execute(
+                    "SELECT samplerate, channels, duration FROM library WHERE id = ?", (track_id,)
                 ).fetchone()
                 channels = channels or 2
                 if not samplerate:
                     details.append(f"skip unknown samplerate: {audio_path}")
                     continue
+                max_samples = int((duration or 0) * samplerate * channels)
+                if not max_samples:
+                    details.append(f"skip unknown duration: {audio_path}")
+                    continue
+                track_cues = [c for c in cues
+                              if int(c["ms"]) * samplerate * channels / 1000.0 <= max_samples]
                 conn.execute(
                     "DELETE FROM cues WHERE track_id = ? AND type = 1 AND hotcue >= 0",
                     (track_id,),
                 )
-                for c in cues:
+                for c in track_cues:
                     # Mixxx counts interleaved samples: stereo position = 2 * frames.
                     pos_samples = int(round(int(c["ms"]) * samplerate * channels / 1000.0))
                     conn.execute(
@@ -169,7 +175,7 @@ def main() -> int:
                         ),
                     )
                 added += 1
-                cues_written += len(cues)
+                cues_written += len(track_cues)
 
         if not args.dry_run:
             conn.execute("COMMIT")
