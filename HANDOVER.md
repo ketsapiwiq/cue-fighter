@@ -165,5 +165,5 @@ where tl.location like '/home/hadrien/Music/Mix/%'
 SQL
 ```
 
-Note: Mixxx stores `cues.position` in **samples**. To convert:
-`seconds = position / library.samplerate`.
+Note: Mixxx stores `cues.position` in **stereo samples** (`2 * frames`). To convert:
+`seconds = position / (library.samplerate * 2)`.

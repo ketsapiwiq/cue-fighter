@@ -39,7 +39,7 @@ uv run make_beatthis_sidecars.py list.txt --root ~/Music/Mix -o grids/ [--skip-e
 uv run run_detr.py list.txt --root ~/Music/Mix --outdir cues/ --sidecars grids/ \
     --snap bar --max-cues 8 -s 0.7
 
-# cue JSON -> Mixxx DB (position is SAMPLES = ms * samplerate / 1000; backs up first)
+# cue JSON -> Mixxx DB (position is STEREO SAMPLES = ms * samplerate * 2 / 1000; backs up first)
 uv run import_cues.py --cues-dir cues/ --root ~/Music/Mix/ [--dry-run] [--pre-backup DB]
 
 # diagnostics: are cues musically placed? (librosa only, no model)
@@ -201,8 +201,8 @@ round of these did, which is why they were rewritten).
   output tree, skips non-empty existing JSONs (so it is resumable — don't delete
   an in-progress outdir to "restart"), and carries the full pipeline order:
   detect → snap → `enforce_min_gap` → truncate to `--max-cues`.
-- **`import_cues.py` writes `cues.position` in SAMPLES** (`ms * library.samplerate
-  / 1000`), not milliseconds; a ms/samples mix-up silently puts cues off by ~44x.
+- **`import_cues.py` writes `cues.position` in STEREO SAMPLES** (`ms * library.samplerate
+  * 2 / 1000`), not frames (`* 1`) or milliseconds; omitting `* 2` puts every cue at half time, and a ms/samples mix-up silently puts cues off by ~88x.
   It only touches `type=1` (hotcue) rows, never loops (`type=4`), and snapshots the
   DB before the first write. Use `--pre-backup <db snapshot>` to replace cues that a
   *previous* run wrote while leaving genuine user cues alone.

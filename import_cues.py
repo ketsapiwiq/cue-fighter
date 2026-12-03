@@ -114,15 +114,15 @@ def main() -> int:
                     cues_written += len(cues)
                     continue
                 conn.execute(
-                    "DELETE FROM cues WHERE track_id = ? AND type = 1",
+                    "DELETE FROM cues WHERE track_id = ? AND type = 1 AND hotcue >= 0",
                     (track_id,),
                 )
                 samplerate = conn.execute(
                     "SELECT samplerate FROM library WHERE id = ?", (track_id,)
                 ).fetchone()[0] or 44100
                 for c in cues:
-                    # Mixxx's cues.position is in samples, not milliseconds.
-                    pos_samples = int(round(int(c["ms"]) * samplerate / 1000.0))
+                    # Mixxx's cues.position is in stereo samples (2 * frames), not frames or ms.
+                    pos_samples = int(round(int(c["ms"]) * samplerate * 2 / 1000.0))
                     conn.execute(
                         "INSERT INTO cues (track_id, type, position, length, hotcue, label, color) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
