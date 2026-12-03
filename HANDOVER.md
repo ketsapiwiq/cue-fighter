@@ -165,5 +165,11 @@ where tl.location like '/home/hadrien/Music/Mix/%'
 SQL
 ```
 
-Note: Mixxx stores `cues.position` in **stereo samples** (`2 * frames`). To convert:
-`seconds = position / (library.samplerate * 2)`.
+Note: Mixxx stores `cues.position` in **engine samples** = frames × channels
+(`2 * frames` for stereo), so `seconds = position / (library.samplerate * channels)`.
+This is authoritative from Mixxx's own DAO: `cuedao.cpp` reads with
+`FramePos::fromEngineSamplePosMaybeInvalid(...)` and writes with
+`toEngineSamplePosMaybeInvalid()`, while `length` is bound as
+`getLengthFrames() * kEngineChannelOutputCount`. Writing frames (×1) puts every
+cue at half its true time, and Mixxx then exports the file's Serato `CUE` ms
+halved as well — the exact symptom where an OUTRO at 162.6 s showed at 1:21.
