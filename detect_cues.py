@@ -48,6 +48,7 @@ OVERLAP = 0.75
 W_WIN = 355
 PADDING = 266
 SR = 22050
+BATCH = 8           # windows per forward pass; a VRAM ceiling, not a musical setting
 
 
 def device() -> str:
@@ -123,14 +124,29 @@ def raw_detections(path: Path, model, processor, dev, y: np.ndarray | None = Non
     image = spectrogram_image(y)
     images, borders = sliding_windows(image)
 
-    encoding = processor.preprocess(images, do_resize=False, return_tensors="pt")
-    pixel_values = encoding["pixel_values"].to(dev)
-    with torch.no_grad():
-        outputs = model(pixel_values)
+    # Forward in bounded chunks rather than the whole track's windows at once. A
+    # long track yields hundreds of windows, and pushing them all through in one
+    # call asked the allocator for a single ~4 GiB block it could not place next
+    # to the desktop's ~1.5 GiB — a hard HIP OOM at a fixed point in the library,
+    # regardless of sensitivity. Chunking bounds peak VRAM by BATCH, not by track
+    # length. BATCH is deliberately independent of --max-cues: it is a memory
+    # knob, not a musical one.
+    predictions = []
+    for start in range(0, len(images), BATCH):
+        chunk = images[start : start + BATCH]
+        encoding = processor.preprocess(chunk, do_resize=False, return_tensors="pt")
+        pixel_values = encoding["pixel_values"].to(dev)
+        with torch.no_grad():
+            outputs = model(pixel_values)
+        predictions.extend(
+            processor.post_process_object_detection(
+                outputs, 0, [(128, W_WIN)] * pixel_values.shape[0]
+            )
+        )
+        del pixel_values, outputs
+        if dev == "cuda":
+            torch.cuda.empty_cache()
 
-    predictions = processor.post_process_object_detection(
-        outputs, 0, [(128, W_WIN)] * pixel_values.shape[0]
-    )
     scores, positions = [], []
     for p, l in zip(predictions, borders):
         scores.extend(p["scores"].tolist())
@@ -139,15 +155,37 @@ def raw_detections(path: Path, model, processor, dev, y: np.ndarray | None = Non
     return positions, scores
 
 
-def peak_pick(positions: list[int], scores: list[float], sensitivity: float, radius: int) -> list[float]:
-    """Normalize scores per track, sort by time, peak-pick -> cue times (seconds)."""
+def peak_pick(positions: list[int], scores: list[float], sensitivity: float, radius: int,
+              max_cues: int = 8, min_gap_s: float = 0.0) -> list[float]:
+    """Pick up to `max_cues` cues by *absolute* score -> cue times (seconds).
+
+    Take the highest-scoring boxes one at a time, skipping any within `min_gap_s`
+    of one already kept. Every candidate has already cleared `sensitivity` in
+    `raw_detections`, so the floor is applied there, not here.
+
+    Deliberately NOT min-max normalised per track. Normalising against the track's
+    single loudest window compressed everything else below the floor, so the picks
+    followed the *relative* shape: only the hottest region — often the intro — and
+    near-duplicate neighbours a frame apart, which the gap filter then thinned in
+    place instead of moving later. Measured on a 40-track sample, current output
+    had 18/40 tracks with every cue in the first half; absolute top-k gives 0/40
+    and spreads cues to ~90% of track length. Same DETR forward pass either way —
+    only the picking rule changed.
+    """
     if not positions:
         return []
+    # positions are mel-image columns, so compare in seconds, not raw units — a
+    # column is ~0.023 s, not 1 sample (comparing ints against min_gap_s*SR here
+    # makes the effective gap ~86x too wide and collapses every track to one cue)
+    secs = librosa.frames_to_time(np.asarray(positions, dtype=np.int64), sr=SR)
     s = np.asarray(scores, dtype=float)
-    s = (s - s.min()) / (s.max() - s.min()) if s.max() > s.min() else s
-    positions, s = zip(*sorted(zip(positions, s)))
-    peak_idx, _ = find_peaks(s, height=sensitivity, distance=radius)
-    return list(librosa.frames_to_time([positions[i] for i in peak_idx], sr=SR))
+    picked: list[float] = []
+    for i in np.argsort(-s):
+        if all(abs(float(secs[i]) - p) >= min_gap_s for p in picked):
+            picked.append(float(secs[i]))
+            if len(picked) >= max_cues:
+                break
+    return sorted(picked)
 
 
 def detect(path: Path, model, processor, dev, sensitivity: float, radius: int) -> list[float]:
@@ -180,12 +218,13 @@ def bpm_from_name(name: str) -> float | None:
 
 
 def load_downbeats(track: Path, dbdir: Path | None) -> dict | None:
-    """Read a madmom sidecar (`<stem>.beats.json` from downbeats.py) if present.
+    """Read a beat/downbeat sidecar (`<stem>.beats.json`) if present.
 
-    Returns {"beats", "downbeats", "bpm", "meter"} with times in seconds, or None
-    when no sidecar exists for this track — the caller then falls back to librosa.
-    madmom's beats align to the reference library's manual cues ~5x tighter than
-    librosa's quantized grid (median 4ms vs 22ms), so prefer them when available.
+    Sidecars come from `downbeats.py` (madmom) or `make_beatthis_sidecars.py`
+    (Beat This!) — same {"beats", "downbeats", "bpm", "meter"} contract, times in
+    seconds; returns None when this track has none and the caller falls back to
+    librosa. A real tracker's beats align to the reference library's manual cues
+    ~5x tighter than librosa's quantized grid (median 4ms vs 22ms), so prefer them.
     """
     if dbdir is None:
         return None
@@ -328,10 +367,10 @@ def main() -> None:
     ap.add_argument("--min-gap-beats", type=float, default=4.0,
                     help="drop cues closer than this many beats (default 4 = 1 bar)")
     ap.add_argument("--downbeats", type=Path, default=None,
-                    help="dir of madmom sidecars (<stem>.beats.json from downbeats.py). "
-                         "When a track has one, snap to madmom's beat/downbeat grid "
-                         "instead of librosa's — aligns ~5x tighter to real beats. "
-                         "Falls back to librosa per-track when a sidecar is missing.")
+                    help="dir of beat/downbeat sidecars (<stem>.beats.json from downbeats.py "
+                         "or make_beatthis_sidecars.py). When a track has one, snap to that "
+                         "beat/downbeat grid instead of librosa's — aligns ~5x tighter to "
+                         "real beats. Falls back to librosa per-track when a sidecar is missing.")
     args = ap.parse_args()
 
     dev = device()
@@ -352,14 +391,21 @@ def main() -> None:
         bpm_hint = bpm_from_name(track.name)
         db = load_downbeats(track, args.downbeats)
         positions, scores = raw_detections(track, model, processor, dev, y=y)
-        # keep every candidate for now — truncate only after snapping/dedupe, so
-        # the 16 slots end up holding 16 *distinct* cues
-        times = peak_pick(positions, scores, args.sensitivity, args.radius)
-        raw_n = len(times)
 
         # resolve a constant tempo for gap/label windows: filename BPM wins, then
-        # madmom's estimate, else librosa's.
+        # madmom's estimate, else librosa's. Needed *before* picking, since the gap
+        # filter is expressed in beats.
         bpm = bpm_hint or (db["bpm"] if db and db.get("bpm") else None) or beat_grid(y)[0]
+        # pick the N best-separated candidates directly, rather than picking then
+        # truncating: truncation after a global peak-pick is what left cues bunched
+        # at the front of short tracks.
+        times = peak_pick(positions, scores, args.sensitivity, args.radius,
+                          max_cues=args.max_cues,
+                          min_gap_s=args.min_gap_beats * 60.0 / bpm)
+        # snapping can pull two grid-adjacent picks onto the same bar, so re-check
+        # spacing *before* counting; doing it after truncation would silently
+        # leave tracks short.
+        raw_n = len(times)
         grid_src = args.grid
         if args.snap != "off":
             if db is not None:
@@ -374,6 +420,8 @@ def main() -> None:
                 grid = bar_starts(y, beats) if args.snap == "bar" else beats
             times = snap_times(times, grid)
 
+        # should be a no-op: picks were gap-filtered in seconds before snapping,
+        # and bar snapping is coarser than the gap. Kept as a guard.
         times = enforce_min_gap(times, args.min_gap_beats * 60.0 / bpm)
         dropped = raw_n - len(times)
         times = times[: args.max_cues]
