@@ -48,6 +48,7 @@ OVERLAP = 0.75
 W_WIN = 355
 PADDING = 266
 SR = 22050
+BATCH = 8           # windows per forward pass; a VRAM ceiling, not a musical setting
 
 
 def device() -> str:
@@ -123,14 +124,29 @@ def raw_detections(path: Path, model, processor, dev, y: np.ndarray | None = Non
     image = spectrogram_image(y)
     images, borders = sliding_windows(image)
 
-    encoding = processor.preprocess(images, do_resize=False, return_tensors="pt")
-    pixel_values = encoding["pixel_values"].to(dev)
-    with torch.no_grad():
-        outputs = model(pixel_values)
+    # Forward in bounded chunks rather than the whole track's windows at once. A
+    # long track yields hundreds of windows, and pushing them all through in one
+    # call asked the allocator for a single ~4 GiB block it could not place next
+    # to the desktop's ~1.5 GiB — a hard HIP OOM at a fixed point in the library,
+    # regardless of sensitivity. Chunking bounds peak VRAM by BATCH, not by track
+    # length. BATCH is deliberately independent of --max-cues: it is a memory
+    # knob, not a musical one.
+    predictions = []
+    for start in range(0, len(images), BATCH):
+        chunk = images[start : start + BATCH]
+        encoding = processor.preprocess(chunk, do_resize=False, return_tensors="pt")
+        pixel_values = encoding["pixel_values"].to(dev)
+        with torch.no_grad():
+            outputs = model(pixel_values)
+        predictions.extend(
+            processor.post_process_object_detection(
+                outputs, 0, [(128, W_WIN)] * pixel_values.shape[0]
+            )
+        )
+        del pixel_values, outputs
+        if dev == "cuda":
+            torch.cuda.empty_cache()
 
-    predictions = processor.post_process_object_detection(
-        outputs, 0, [(128, W_WIN)] * pixel_values.shape[0]
-    )
     scores, positions = [], []
     for p, l in zip(predictions, borders):
         scores.extend(p["scores"].tolist())
