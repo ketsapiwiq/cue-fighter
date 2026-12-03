@@ -59,9 +59,14 @@ def main() -> None:
         if db is None:
             db = dc.load_downbeats(track, args.downbeats)
         positions, scores = dc.raw_detections(track, model, processor, dev, y=y)
-        times = dc.peak_pick(positions, scores, args.sensitivity, args.radius)
-        raw_n = len(times)
+        # tempo first: the picker's gap filter is expressed in beats
         bpm = bpm_hint or (db["bpm"] if db and db.get("bpm") else None) or dc.beat_grid(y)[0]
+        # pick the N best-separated candidates directly — picking then truncating is
+        # what left cues bunched in the first half of short tracks (see peak_pick)
+        times = dc.peak_pick(positions, scores, args.sensitivity, args.radius,
+                             max_cues=args.max_cues,
+                             min_gap_s=args.min_gap_beats * 60.0 / bpm)
+        raw_n = len(times)
         grid_src = args.grid
         if args.snap != "off":
             if db is not None:
