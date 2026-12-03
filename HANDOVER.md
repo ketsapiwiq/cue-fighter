@@ -13,24 +13,22 @@ Beat This! downbeats → CUE-DETR cue positions → bar-snapped → Mixxx SQLite
 
 User-owned markers must be preserved.
 
-## Current state
+## Current state (2026-12-03, complete)
 
-- Target list: **1139 tracks** with no user hotcues/loops.
-- Beat This! sidecars: **1139 / 1139 complete** in `~/cue-detr-run/beatthis/`.
-- Live Mixxx DB after erasing the bad CUE-DETR cues:
-  - **188 tracks** still have hotcues (user markers + untouched)
-  - **586 tracks / 2148 bad cues deleted**
-- Mixxx is currently **OPEN**; close it before importing.
-- Detection is **stopped**.
-- `~/cue-detr-run/cues-v2/` contains only 3 partial JSON files from an aborted host run.
-  Remove/recreate it before the Docker run.
-- Docker image `cue-fighter-rocm:latest` exists but has a **broken CUDA torch**
-  (`2.14.1+cu130`, `torch.cuda.is_available() == False`). Do not use it.
-- A replacement image is being built as **`cue-fighter-rocm:bt`**.
-  It must report torch `2.5.1+rocm6.2`, torchvision `0.20.1+rocm6.2`,
-  torchaudio `2.5.1+rocm6.2`, and `cuda True` on the RX 6700 XT.
-- PR: https://github.com/ketsapiwiq/cue-fighter/pull/1
-  Branch: `feat/beatthis-docker-mixxx`
+- **Whole library detected**: 1511 audio files, **1511 / 1511** Beat This!
+  sidecars and **1511 / 1511** cue JSONs in `~/cue-detr-run/` (run on the GPU
+  host: torch `2.5.1+rocm6.2`, `cuda True`).
+- Mixxx DB (patate): **1511 tracks with cues, 9558 cues**; 1118 exactly match the
+  corrected JSON, **0 out-of-range**, **0 baseline user rows lost**, integrity
+  `ok`. The 4 short edits that previously failed now have in-range cues.
+- **386 tracks with genuine user cues were skipped** by the `--pre-backup`
+  guard; only rows matching our DETR signature are ever replaced.
+- Legacy Serato / Mixed In Key cue tags scrubbed from **91 files** (payload
+  backup in `~/cue-detr-run/tag-backup/`).
+- Docker image `cue-fighter-rocm:bt` verified on the RX 6700 XT
+  (torch/torchvision/torchaudio `2.5.1+rocm6.2`, `cuda True`).
+- PR: https://github.com/ketsapiwiq/cue-fighter/pull/2
+  Branch: `feat/cue-detr-v3-bar-snap`
 
 ## Important files
 
@@ -45,12 +43,13 @@ Repo: `~/git/cue-fighter/`
 
 Data:
 
-- `~/cue-detr-run/Mix/` — host copy of the 1139 target audio files (6.8 GiB)
-- `~/cue-detr-run/abs_targets.txt` — host absolute paths
+- `~/cue-detr-run/Mix/` — host copy of all 1511 audio files
+- `~/cue-detr-run/all_targets_host.txt` — host absolute paths
 - `~/cue-detr-run/abs_targets_docker.txt` — `/data/Mix/...` paths
-- `~/cue-detr-run/beatthis/` — Beat This! sidecars
-- `~/cue-detr-run/cues-final/` — old sensitivity 0.9 results (stale)
-- `~/cue-detr-run/cues-v2/` — target output for the new 0.7 run
+- `~/cue-detr-run/beatthis/` — Beat This! sidecars (1511)
+- `~/cue-detr-run/cues-v3/` — current 0.7 / bar-snap results (1511)
+- `~/cue-detr-run/run_all_v4.sh` — sidecars + detection driver (resumable)
+- `~/cue-detr-run/cues-final/`, `cues-v2/` — older runs (stale)
 
 DB backups:
 
