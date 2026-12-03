@@ -32,6 +32,20 @@ uv run detect_cues.py <tracks> -c runs/ft2 -s 0.93 --downbeats grids/ -o cues/  
 # real beat/downbeat grid (madmom, py3.9-quarantined) -> <stem>.beats.json sidecars
 uv run downbeats.py <tracks> -o grids/ [--skip-existing] [--meters 3,4]
 
+# same sidecars from Beat This! (torch, no py3.9 env; ROCm works) — flat path list + --root
+uv run make_beatthis_sidecars.py list.txt --root ~/Music/Mix -o grids/ [--skip-existing]
+
+# batch detection over a path list, mirrored output tree, resumable
+uv run run_detr.py list.txt --root ~/Music/Mix --outdir cues/ --sidecars grids/ \
+    --snap bar --max-cues 8 -s 0.7
+
+# cue JSON -> Mixxx DB (position is SAMPLES = ms * samplerate / 1000; backs up first)
+uv run import_cues.py --cues-dir cues/ --root ~/Music/Mix/ [--dry-run] [--pre-backup DB]
+
+# diagnostics: are cues musically placed? (librosa only, no model)
+uv run phase_check.py   --cues-dir cues/ --root ~/Music/Mix   # phase mod 4 + on-bar rate
+uv run analyze_shift.py --cues-dir cues/ --root ~/Music/Mix --limit 60  # best shift in beats
+
 # write / inspect embedded serato tags
 cue-fighter write <track> --json cues/track.cues.json
 cue-fighter write <track> --cue "0:15000:CC0000:Intro" --cue "1:32450::Drop"
@@ -170,3 +184,40 @@ Any change to tag serialization must pass both:
 2. independent decode with mutagen + hand parser against the spec
    (see smoke-test approach; script lives in PLAN.md history / recreate ad hoc).
 Never trust triseratops-parses-its-own-output alone.
+
+## Batch / Mixxx scripts (not the Rust path)
+
+Beyond the two core programs there's a batch layer of small scripts. Each takes
+`--root` / `--cues-dir` args; **none should hardcode a library path** (an earlier
+round of these did, which is why they were rewritten).
+
+- **Two sidecar producers, one contract.** `downbeats.py` (madmom) and
+  `make_beatthis_sidecars.py` (Beat This!) both write
+  `<rel>.beats.json` = `{"beats","downbeats","bpm","meter"}`, times in **seconds**.
+  `detect_cues.py` (`load_downbeats`) and `run_detr.py` (`--sidecars`) read
+  either. The sidecar is keyed by the track's path **relative to the audio root**,
+  so pass a flat list of absolute paths plus the matching `--root`.
+- **`run_detr.py` is the batch entry point, not `detect_cues.py`.** It mirrors the
+  output tree, skips non-empty existing JSONs (so it is resumable — don't delete
+  an in-progress outdir to "restart"), and carries the full pipeline order:
+  detect → snap → `enforce_min_gap` → truncate to `--max-cues`.
+- **`import_cues.py` writes `cues.position` in SAMPLES** (`ms * library.samplerate
+  / 1000`), not milliseconds; a ms/samples mix-up silently puts cues off by ~44x.
+  It only touches `type=1` (hotcue) rows, never loops (`type=4`), and snapshots the
+  DB before the first write. Use `--pre-backup <db snapshot>` to replace cues that a
+  *previous* run wrote while leaving genuine user cues alone.
+- **Mixxx path identity is exact.** `import_cues.py` matches
+  `track_locations.location` string-equals, so `--root` must be the library path
+  Mixxx actually stores (e.g. `/run/media/.../Mix/`), not the copy the detector
+  read. If tracks live in subfolders, the cue JSONs must mirror that nesting.
+- **`phase_check.py` / `analyze_shift.py` are diagnostics, not tuning knobs.**
+  They import `detect_cues` for `load_audio`/`beat_grid` only (no model, CPU);
+  run them to judge a snapping/sensitivity change before trusting a batch.
+- **`Dockerfile`** is a ROCm image (torch 2.5.1+rocm6.2) for running the batch
+  scripts on an RX 6700 XT; entries are `python <script>`. Building it is the only
+  reason `.dockerignore` exists.
+
+## Handover
+
+Ongoing CUE-DETR / Beat This! / Mixxx work and next steps are in
+[`HANDOVER.md`](./HANDOVER.md). Read that first before changing the pipeline.

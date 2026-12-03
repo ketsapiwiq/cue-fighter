@@ -180,12 +180,13 @@ def bpm_from_name(name: str) -> float | None:
 
 
 def load_downbeats(track: Path, dbdir: Path | None) -> dict | None:
-    """Read a madmom sidecar (`<stem>.beats.json` from downbeats.py) if present.
+    """Read a beat/downbeat sidecar (`<stem>.beats.json`) if present.
 
-    Returns {"beats", "downbeats", "bpm", "meter"} with times in seconds, or None
-    when no sidecar exists for this track — the caller then falls back to librosa.
-    madmom's beats align to the reference library's manual cues ~5x tighter than
-    librosa's quantized grid (median 4ms vs 22ms), so prefer them when available.
+    Sidecars come from `downbeats.py` (madmom) or `make_beatthis_sidecars.py`
+    (Beat This!) — same {"beats", "downbeats", "bpm", "meter"} contract, times in
+    seconds; returns None when this track has none and the caller falls back to
+    librosa. A real tracker's beats align to the reference library's manual cues
+    ~5x tighter than librosa's quantized grid (median 4ms vs 22ms), so prefer them.
     """
     if dbdir is None:
         return None
@@ -328,10 +329,10 @@ def main() -> None:
     ap.add_argument("--min-gap-beats", type=float, default=4.0,
                     help="drop cues closer than this many beats (default 4 = 1 bar)")
     ap.add_argument("--downbeats", type=Path, default=None,
-                    help="dir of madmom sidecars (<stem>.beats.json from downbeats.py). "
-                         "When a track has one, snap to madmom's beat/downbeat grid "
-                         "instead of librosa's — aligns ~5x tighter to real beats. "
-                         "Falls back to librosa per-track when a sidecar is missing.")
+                    help="dir of beat/downbeat sidecars (<stem>.beats.json from downbeats.py "
+                         "or make_beatthis_sidecars.py). When a track has one, snap to that "
+                         "beat/downbeat grid instead of librosa's — aligns ~5x tighter to "
+                         "real beats. Falls back to librosa per-track when a sidecar is missing.")
     args = ap.parse_args()
 
     dev = device()
