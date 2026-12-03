@@ -11,6 +11,10 @@ from datetime import datetime
 from pathlib import Path
 
 
+DETR_LABELS = {"INTRO", "DROP", "BREAK", "BUILD", "CUT", "OUTRO", "MIX IN", "cue"}
+DETR_COLORS = {0xCC0000, 0xCC0044, 0x00CC00, 0x00CCCC, 0xCCCC00, 0x0000CC}
+
+
 def color_int(value: str | None) -> int:
     if not value:
         return 0x00FF8000
@@ -39,15 +43,25 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="overwrite tracks that already have hotcues/loops")
     ap.add_argument("--pre-backup", type=Path, default=None,
-                    help="DB snapshot before the first import; replace cues when the track had none then")
+                    help="DB snapshot before the first import; replace our cues when the track had none then")
+    ap.add_argument("--exclude-file", type=Path, default=None,
+                    help="newline-delimited absolute audio paths that must never be modified")
     args = ap.parse_args()
+
+    excluded = set()
+    if args.exclude_file:
+        excluded = {
+            line.strip()
+            for line in args.exclude_file.read_text().splitlines()
+            if line.strip() and not line.startswith("#")
+        }
 
     files = sorted(args.cues_dir.rglob("*.cues.json"))
     print(f"cue files: {len(files)}")
 
     conn = sqlite3.connect(args.db)
     conn.execute("PRAGMA foreign_keys = OFF")
-    added = skipped_existing = missing_file = missing_db = 0
+    added = skipped_existing = missing_file = missing_db = excluded_count = 0
     cues_written = 0
     details: list[str] = []
 
@@ -66,6 +80,10 @@ def main() -> int:
             except ValueError:
                 rel_path = Path(json_path.name[: -len(".cues.json")])
             audio_path = args.root / rel_path
+            if str(audio_path) in excluded:
+                excluded_count += 1
+                details.append(f"excluded: {audio_path}")
+                continue
             if not audio_path.exists():
                 missing_file += 1
                 details.append(f"missing file: {audio_path}")
@@ -102,9 +120,19 @@ def main() -> int:
                             ).fetchone()[0]
                         finally:
                             pre.close()
-                        # If the track had no cues before our first import, the
-                        # cues now present are ours from the buggy ms/samples run.
-                        replace_detr = pre_n == 0
+                        # Replace only rows that look exactly like our generated
+                        # output. A blank/new user cue added after the snapshot
+                        # must not be mistaken for an earlier import.
+                        if pre_n == 0:
+                            rows = conn.execute(
+                                "SELECT type, label, color FROM cues WHERE track_id = ? AND "
+                                "((type = 1 AND hotcue >= 0) OR type = 4)",
+                                (track_id,),
+                            ).fetchall()
+                            replace_detr = all(
+                                typ == 1 and (label or "") in DETR_LABELS and color in DETR_COLORS
+                                for typ, label, color in rows
+                            )
                     if not replace_detr:
                         skipped_existing += 1
                         details.append(f"skip existing cues: {audio_path}")
@@ -113,16 +141,20 @@ def main() -> int:
                     added += 1
                     cues_written += len(cues)
                     continue
+                samplerate, channels = conn.execute(
+                    "SELECT samplerate, channels FROM library WHERE id = ?", (track_id,)
+                ).fetchone()
+                channels = channels or 2
+                if not samplerate:
+                    details.append(f"skip unknown samplerate: {audio_path}")
+                    continue
                 conn.execute(
                     "DELETE FROM cues WHERE track_id = ? AND type = 1 AND hotcue >= 0",
                     (track_id,),
                 )
-                samplerate = conn.execute(
-                    "SELECT samplerate FROM library WHERE id = ?", (track_id,)
-                ).fetchone()[0] or 44100
                 for c in cues:
-                    # Mixxx's cues.position is in stereo samples (2 * frames), not frames or ms.
-                    pos_samples = int(round(int(c["ms"]) * samplerate * 2 / 1000.0))
+                    # Mixxx counts interleaved samples: stereo position = 2 * frames.
+                    pos_samples = int(round(int(c["ms"]) * samplerate * channels / 1000.0))
                     conn.execute(
                         "INSERT INTO cues (track_id, type, position, length, hotcue, label, color) "
                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -153,6 +185,7 @@ def main() -> int:
     print(f"skipped (already cues): {skipped_existing}")
     print(f"missing audio files: {missing_file}")
     print(f"not in Mixxx DB: {missing_db}")
+    print(f"excluded: {excluded_count}")
     if details:
         print("\n".join(details[:40]))
         if len(details) > 40:
